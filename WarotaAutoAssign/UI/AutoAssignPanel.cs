@@ -212,7 +212,7 @@ namespace WarotaAutoAssign.UI
                     Toggle();
                 }
 
-                // F6 全局诊断：不要求面板打开
+                // 全局 F6 诊断：不要求面板打开
                 if (Input.GetKeyDown(KeyCode.F6))
                 {
                     VillagerScanner.RunDiagnostics();
@@ -220,8 +220,7 @@ namespace WarotaAutoAssign.UI
                     DumpDimensions();
                     // E1–E5 只读诊断：工作状态、商店存档字段、村庄列表、SceneManager 静态成员
                     DiagnosticsProbe.RunAll();
-                    HatProbe.RunUniquenessProbe();
-                    _status = "诊断已写入日志（含帽子唯一性与换帽探针）";
+                    _status = "诊断已写入日志";
                 }
 
                 // F8 导出全量快照：村民、岗位、推荐结果、装备缺口
@@ -584,8 +583,7 @@ namespace WarotaAutoAssign.UI
 
                 // 不透明底板，避免游戏世界文字透出来造成“重影”
                 GUI.DrawTexture(R(px, py, pw, ph), _menuBg);
-                GUI.Box(R(px, py, pw, ph), _tab == 0 ? "自动分配岗位（每行一个岗位）"
-                    : (_tab == 1 ? "村民帽子与岗位（行内直接切换）" : "装备帽子清单（库存 / 缺口 / 制作建议）"), _boxStyle);
+                GUI.Box(R(px, py, pw, ph), "岗位自动推荐（每行一个岗位）", _boxStyle);
 
                 // 内容区域坐标
                 var cx = px + 16f;
@@ -599,25 +597,9 @@ namespace WarotaAutoAssign.UI
                     cy += 40f;
                 }
 
-                // 页签：切换不重新扫描
-                var tabWidth = 150f;
-                if (GUI.Button(R(cx, cy, tabWidth, 32f), _tab == 0 ? "▣ 岗位视角" : "岗位视角", _buttonStyle))
-                {
-                    _tab = 0;
-                    _openRow = -1;
-                }
-
-                if (GUI.Button(R(cx + tabWidth + 6f, cy, tabWidth, 32f), _tab == 1 ? "▣ 村民帽子" : "村民帽子", _buttonStyle))
-                {
-                    _tab = 1;
-                    _openRow = -1;
-                }
-
-                if (GUI.Button(R(cx + (tabWidth + 6f) * 2f, cy, tabWidth, 32f), _tab == 2 ? "▣ 装备清单" : "装备清单", _buttonStyle))
-                {
-                    _tab = 2;
-                    _openRow = -1;
-                }
+                // 岗位精简版只有岗位页，页签固定
+                _tab = 0;
+                GUI.Label(R(cx, cy, 150f, 32f), "▣ 岗位视角", _buttonStyle);
 
                 cy += 40f;
 
@@ -633,7 +615,6 @@ namespace WarotaAutoAssign.UI
                     DumpDimensions();
                     // E1–E5 只读诊断：工作状态、商店存档字段、村庄列表、SceneManager 静态成员
                     DiagnosticsProbe.RunAll();
-                    HatProbe.RunUniquenessProbe();
                     _status = "诊断已写入日志";
                 }
 
@@ -1978,7 +1959,7 @@ namespace WarotaAutoAssign.UI
         {
             if (_batchPlan != null && Time.realtimeSinceStartup < _batchArmedUntil)
             {
-                var count = _batchPlan.Items.Count(item => item.State == BatchItemState.Ready || item.State == BatchItemState.LockConflict);
+                var count = _batchPlan.Items.Count(item => item.State == BatchItemState.Ready);
                 return "确认执行（" + count + "）3秒内再点";
             }
 
@@ -2049,7 +2030,7 @@ namespace WarotaAutoAssign.UI
                         placeholderMap.TryGetValue(source.Key, out placeholder);
                     }
 
-                    var result = AssignService.ApplyToWorkplace(item.Villager, slot, Plugin.Settings);
+                    var result = AssignService.ApplyJobOnly(item.Villager, slot);
 
                     // 游戏偶尔返回 false 但地址已写入：以回读为准，避免“旧岗位还留着人”
                     if (!result.WorkOk && item.Villager.Instance != null)
@@ -2073,8 +2054,8 @@ namespace WarotaAutoAssign.UI
                     }
 
                     // 先同步目标岗位，来源 Current 移除该村民后再补位，避免误清刚派好的地址
-                    var hatKey = item.Hat == null ? null : item.Hat.HatKey;
-                    _board.ApplyLocal(slot, item.Villager, result, hatKey);
+                    // 岗位精简版不换帽，本地同步时 hatKey 传空
+                    _board.ApplyLocal(slot, item.Villager, result, null);
                     _board.BuildRecommendations();
                     _board.RefreshDecisions();
 
@@ -2405,8 +2386,7 @@ namespace WarotaAutoAssign.UI
                 _confirmUntil = 0f;
             }
 
-            var result = AssignService.ApplyToWorkplace(target, slot, Plugin.Settings);
-            var hatKey = slot.Hat == null ? null : slot.Hat.HatKey;
+            var result = AssignService.ApplyJobOnly(target, slot);
             _openRow = -1;
 
             // 跨岗调人：明确写出从哪个岗位撤下
@@ -2427,7 +2407,7 @@ namespace WarotaAutoAssign.UI
                 }
             }
 
-            _board.ApplyLocal(slot, target, result, hatKey);
+            _board.ApplyLocal(slot, target, result, null);
 
             // 局部更新后重算推荐即可，不再整表重扫，避免列表闪动
             _board.BuildRecommendations();

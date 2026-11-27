@@ -720,6 +720,20 @@ namespace WarotaAutoAssign.Core
             return result;
         }
 
+        // 岗位精简版：只派工，不处理帽子
+        public static ApplyResult ApplyJobOnly(VillagerSnapshot snap, JobSlot slot)
+        {
+            var work = ApplyJob(snap, slot);
+            return new ApplyResult
+            {
+                WorkOk = work.Ok,
+                WorkMessage = work.Message,
+                Displaced = work.Displaced,
+                HatSkipped = true,
+                HatMessage = "仅岗位模式，不换帽"
+            };
+        }
+
         // 一次岗位分配：派工与换帽各自独立成败
         public static ApplyResult ApplyToWorkplace(VillagerSnapshot snap, JobSlot slot, RuleConfig config)
         {
