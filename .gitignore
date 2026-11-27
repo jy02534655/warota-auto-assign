@@ -1,0 +1,16 @@
+# 编译输出
+**/bin/
+**/obj/
+.vs/
+
+# 本地编译引用（BepInEx / unityref），体积大且每台机器可不同
+tools/
+
+# 本地构建产物与旧版备份
+dist/
+
+# 本地截图
+.screenshots/
+
+# 日志
+*.log

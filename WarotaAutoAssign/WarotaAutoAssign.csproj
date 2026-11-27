@@ -1,0 +1,78 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 目标框架：BepInEx 6 IL2CPP 插件运行在 .NET 6 上 -->
+    <TargetFramework>net6.0</TargetFramework>
+    <!-- 输出程序集名（即放进 BepInEx/plugins 的文件名） -->
+    <AssemblyName>WarotaAutoAssign</AssemblyName>
+    <!-- 使用最新 C# 语法 -->
+    <LangVersion>latest</LangVersion>
+    <!-- 关闭可空引用检查，减少与旧 API 的摩擦 -->
+    <Nullable>disable</Nullable>
+    <!-- 不生成依赖清单，插件目录只需要一个 dll -->
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <!-- 允许不安全代码（Il2CppInterop 偶尔需要） -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!-- BepInEx core 目录：默认取工作区 tools 里的副本，可通过 -p:BepInExDir=... 覆盖 -->
+    <BepInExDir Condition="'$(BepInExDir)' == ''">$(MSBuildThisFileDirectory)..\tools\BepInEx\BepInEx\core</BepInExDir>
+    <!-- interop 目录：优先使用游戏目录（有完整 IL2CPP 桥接程序集），其次工作区参考程序集 -->
+    <GameInteropDir Condition="'$(GameInteropDir)' == ''">F:\Steam\steamapps\common\WarotaDemonKingCastle\BepInEx\interop</GameInteropDir>
+    <InteropDir Condition="'$(InteropDir)' == ''">$(MSBuildThisFileDirectory)..\tools\BepInEx\interop</InteropDir>
+    <InteropDir Condition="!Exists('$(InteropDir)\UnityEngine.CoreModule.dll')">$(MSBuildThisFileDirectory)..\tools\unityref</InteropDir>
+    <!-- IL2CPP 基础库优先从游戏目录取 -->
+    <Il2CppMscorlibPath Condition="Exists('$(GameInteropDir)\Il2Cppmscorlib.dll')">$(GameInteropDir)\Il2Cppmscorlib.dll</Il2CppMscorlibPath>
+    <Il2CppMscorlibPath Condition="'$(Il2CppMscorlibPath)' == ''">$(InteropDir)\Il2Cppmscorlib.dll</Il2CppMscorlibPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- BepInEx 插件基类与日志 -->
+    <Reference Include="BepInEx.Core">
+      <HintPath>$(BepInExDir)\BepInEx.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- BepInEx 的 IL2CPP 宿主（BasePlugin 所在程序集） -->
+    <Reference Include="BepInEx.Unity.IL2CPP">
+      <HintPath>$(BepInExDir)\BepInEx.Unity.IL2CPP.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Il2CppInterop 运行时（ClassInjector / Il2CppType） -->
+    <Reference Include="Il2CppInterop.Runtime">
+      <HintPath>$(BepInExDir)\Il2CppInterop.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- HarmonyX：用于补丁游戏的输入/光标逻辑 -->
+    <Reference Include="0Harmony">
+      <HintPath>$(BepInExDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppInterop.Common">
+      <HintPath>$(BepInExDir)\Il2CppInterop.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- IL2CPP 基础类型库（Il2CppSystem.Type 等） -->
+    <Reference Include="Il2Cppmscorlib">
+      <HintPath>$(Il2CppMscorlibPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Unity 引擎模块（编译期只需这几个；运行时由 BepInEx interop 提供） -->
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(InteropDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(InteropDir)\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(InteropDir)\UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(InteropDir)\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
