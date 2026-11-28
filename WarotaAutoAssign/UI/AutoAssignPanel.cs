@@ -70,6 +70,15 @@ namespace WarotaAutoAssign.UI
         Rect _vHatRectGui;
         Rect _vJobRectGui;
 
+        // 村民帽子页是否显示旧的帽子库存/缺口清单
+        bool _showHatInventory;
+
+        // 村民装备只读快照
+        List<VillagerWardrobe> _wardrobes = new List<VillagerWardrobe>();
+
+        // 村民装备页滚动位置
+        Vector2 _wardrobeScroll;
+
         // 解析后的快捷键
         KeyCode _hotkey = KeyCode.F10;
 
@@ -90,6 +99,15 @@ namespace WarotaAutoAssign.UI
 
         // 待执行的装备计划：确认后只执行这一份，保证“预览”与“实际”同源
         EquipmentPlan _equipPendingPlan;
+
+        // 服装推荐计划：推荐列、属性变化列与一键穿服装共用
+        WardrobePlan _wardrobePlan;
+
+        // 待执行的服装计划：确认后只执行这一份
+        WardrobePlan _wardrobePendingPlan;
+
+        // 一键穿服装的二次确认截止时间
+        float _wardrobeArmUntil;
 
         // 装备列表滚动位置
         float _equipScroll;
@@ -125,6 +143,10 @@ namespace WarotaAutoAssign.UI
 
         // 村民页单行特性：支持富文本分色，但不换行
         GUIStyle _attrInlineStyle;
+
+        // 表格单元格通用换行样式（普通 / 小字）
+        GUIStyle _cellWrapStyle;
+        GUIStyle _cellWrapSmallStyle;
 
         // 下拉悬停高亮底板
         Texture2D _hoverBg;
@@ -212,7 +234,7 @@ namespace WarotaAutoAssign.UI
                     Toggle();
                 }
 
-                // F6 全局诊断：不要求面板打开
+                // 全局 F6 诊断：不要求面板打开
                 if (Input.GetKeyDown(KeyCode.F6))
                 {
                     VillagerScanner.RunDiagnostics();
@@ -220,8 +242,9 @@ namespace WarotaAutoAssign.UI
                     DumpDimensions();
                     // E1–E5 只读诊断：工作状态、商店存档字段、村庄列表、SceneManager 静态成员
                     DiagnosticsProbe.RunAll();
-                    HatProbe.RunUniquenessProbe();
-                    _status = "诊断已写入日志（含帽子唯一性与换帽探针）";
+                    // 村民装备只读探针：4 项待实测数据一并输出
+                    WardrobeScanner.RunProbe(_wardrobes);
+                    _status = "诊断已写入日志";
                 }
 
                 // F8 导出全量快照：村民、岗位、推荐结果、装备缺口
@@ -408,6 +431,10 @@ namespace WarotaAutoAssign.UI
                 // 刷新后按当前排序列重排（默认顺序时为无操作）
                 ApplySort();
                 ApplyVillagerSort();
+
+                // 装备只读快照也一起重建，保证切到装备页看到的是最新数据
+                WardrobeScanner.InvalidateCache();
+                _wardrobes = WardrobeScanner.Scan(_board.Villagers);
                 _openRow = -1;
                 _vHatRow = -1;
                 _vJobRow = -1;
@@ -418,6 +445,9 @@ namespace WarotaAutoAssign.UI
                 _batchArmedUntil = 0f;
                 _equipPendingPlan = null;
                 _equipArmUntil = 0f;
+                _wardrobePlan = null;
+                _wardrobePendingPlan = null;
+                _wardrobeArmUntil = 0f;
 
                 var internalCount = _board.Slots.Count(s => s.InternalOccupied);
                 _status = "岗位 " + _board.Slots.Count + " 个（可分配 " + _board.AssignableCount + " 个"
@@ -482,6 +512,16 @@ namespace WarotaAutoAssign.UI
                 _warnStyle = new GUIStyle(GUI.skin.label);
                 _warnStyle.normal.textColor = new Color(1f, 0.32f, 0.28f);
                 _warnStyle.wordWrap = true;
+
+                // 表格单元格通用样式：统一自动换行，行高由 MeasureWrappedHeight 计算
+                _cellWrapStyle = new GUIStyle(GUI.skin.label);
+                _cellWrapStyle.normal.textColor = Color.white;
+                _cellWrapStyle.wordWrap = true;
+                _cellWrapStyle.clipping = TextClipping.Clip;
+
+                // 属性变化列的小字强调色
+                _cellWrapSmallStyle = new GUIStyle(_cellWrapStyle);
+                _cellWrapSmallStyle.normal.textColor = new Color(1f, 0.85f, 0.35f);
             }
 
             // 每次按当前缩放系数更新字号，换分辨率后也能生效
@@ -516,6 +556,10 @@ namespace WarotaAutoAssign.UI
 
             // 行内小字提示
             _smallStyle.fontSize = Mathf.RoundToInt(12f * _uiScale);
+
+            // 表格换行样式与正文/小字保持同一字号
+            _cellWrapStyle.fontSize = _labelStyle.fontSize;
+            _cellWrapSmallStyle.fontSize = _smallStyle.fontSize;
 
             // 单行显示，超出部分裁剪
             _labelStyle.wordWrap = false;
@@ -584,8 +628,7 @@ namespace WarotaAutoAssign.UI
 
                 // 不透明底板，避免游戏世界文字透出来造成“重影”
                 GUI.DrawTexture(R(px, py, pw, ph), _menuBg);
-                GUI.Box(R(px, py, pw, ph), _tab == 0 ? "自动分配岗位（每行一个岗位）"
-                    : (_tab == 1 ? "村民帽子与岗位（行内直接切换）" : "装备帽子清单（库存 / 缺口 / 制作建议）"), _boxStyle);
+                GUI.Box(R(px, py, pw, ph), "岗位自动推荐（每行一个岗位）", _boxStyle);
 
                 // 内容区域坐标
                 var cx = px + 16f;
@@ -599,24 +642,16 @@ namespace WarotaAutoAssign.UI
                     cy += 40f;
                 }
 
-                // 页签：切换不重新扫描
-                var tabWidth = 150f;
-                if (GUI.Button(R(cx, cy, tabWidth, 32f), _tab == 0 ? "▣ 岗位视角" : "岗位视角", _buttonStyle))
+                // 页签：岗位视角 / 村民帽子 / 村民装备（装备页本轮为只读展示）
+                var tabW = 150f;
+                for (var i = 0; i < 3; i++)
                 {
-                    _tab = 0;
-                    _openRow = -1;
-                }
-
-                if (GUI.Button(R(cx + tabWidth + 6f, cy, tabWidth, 32f), _tab == 1 ? "▣ 村民帽子" : "村民帽子", _buttonStyle))
-                {
-                    _tab = 1;
-                    _openRow = -1;
-                }
-
-                if (GUI.Button(R(cx + (tabWidth + 6f) * 2f, cy, tabWidth, 32f), _tab == 2 ? "▣ 装备清单" : "装备清单", _buttonStyle))
-                {
-                    _tab = 2;
-                    _openRow = -1;
+                    var title = i == 0 ? "岗位视角" : (i == 1 ? "村民帽子" : "村民装备");
+                    var label = _tab == i ? "▣ " + title : title;
+                    if (GUI.Button(R(cx + i * (tabW + 6f), cy, tabW, 32f), label, _buttonStyle))
+                    {
+                        SwitchTab(i);
+                    }
                 }
 
                 cy += 40f;
@@ -633,7 +668,8 @@ namespace WarotaAutoAssign.UI
                     DumpDimensions();
                     // E1–E5 只读诊断：工作状态、商店存档字段、村庄列表、SceneManager 静态成员
                     DiagnosticsProbe.RunAll();
-                    HatProbe.RunUniquenessProbe();
+                    // 村民装备只读探针
+                    WardrobeScanner.RunProbe(_wardrobes);
                     _status = "诊断已写入日志";
                 }
 
@@ -662,8 +698,26 @@ namespace WarotaAutoAssign.UI
                     OnBatchButton();
                 }
 
+                // 村民帽子页：帽子库存清单 + 一键穿帽子（穿戴链路保持原样）
+                if (_tab == 1 && GUI.Button(R(cx + 474f, cy, 110f, 34f), _showHatInventory ? "返回村民" : "帽子库存", _buttonStyle))
+                {
+                    _showHatInventory = !_showHatInventory;
+                    _villagerScroll = Vector2.zero;
+                }
+
+                if (_tab == 1 && GUI.Button(R(cx + 590f, cy, 170f, 34f), EquipButtonLabel(), _buttonStyle))
+                {
+                    OnEquipButton();
+                }
+
+                // 村民装备页：一键穿服装放在顶部，两段式（先预览再确认）
+                if (_tab == 2 && GUI.Button(R(batchX, cy, 210f, 34f), WardrobeButtonLabel(), _buttonStyle))
+                {
+                    OnWardrobeButton();
+                }
+
                 // 显示全部：把商店这类只靠容量命中的生活设施也列出来
-                var statusX = _tab == 0 ? batchX + 226f : batchX;
+                var statusX = _tab == 0 ? batchX + 226f : (_tab == 1 ? cx + 766f : batchX + 226f);
                 GUI.Label(R(statusX, cy, cw - (statusX - cx), 34f), _status, _labelStyle);
 
                 cy += 44f;
@@ -688,11 +742,18 @@ namespace WarotaAutoAssign.UI
                 }
                 else if (_tab == 1)
                 {
-                    DrawVillagerPage(cx, cy, cw, py, ph);
+                    if (_showHatInventory)
+                    {
+                        DrawEquipPage(cx, cy, cw, py, ph);
+                    }
+                    else
+                    {
+                        DrawVillagerPage(cx, cy, cw, py, ph);
+                    }
                 }
                 else
                 {
-                    DrawEquipPage(cx, cy, cw, py, ph);
+                    DrawWardrobePage(cx, cy, cw, py, ph);
                 }
 
                 // 操作栏先画，下拉最后画，保证浮层永远盖在操作栏之上
@@ -894,7 +955,7 @@ namespace WarotaAutoAssign.UI
                 case 4:
                     return PickLabel(slot);
                 case 5:
-                    return PlainText(AttributeText(slot));
+                    return PlainText(SelectedAttrText(slot));
                 case 6:
                     return CompactMark(slot.WorkMark, "派") + " " + CompactMark(slot.HatMark, "帽");
                 case 7:
@@ -1084,7 +1145,8 @@ namespace WarotaAutoAssign.UI
             }
 
             // 所选村民的特性，命中的高亮显示（自动换行）
-            GUI.Label(R(attrX, ry, ColAttr, height), AttributeText(slot), _attrStyle);
+            // 「当前已是最优」的行统一不显示特性，保持整列口径一致
+            GUI.Label(R(attrX, ry, ColAttr, height), SelectedAttrText(slot), _attrStyle);
 
             // 结果列只保留派工/换帽两个符号，完整说明在悬停提示里
             var resultText = CompactMark(slot.WorkMark, "派") + " " + CompactMark(slot.HatMark, "帽");
@@ -1155,7 +1217,7 @@ namespace WarotaAutoAssign.UI
                 var curWidth = R(0f, 0f, ColCurAttr, 0f).width;
                 var selWidth = R(0f, 0f, ColAttr, 0f).width;
                 var curText = CurrentAttributeText(slot);
-                var selText = AttributeText(slot);
+                var selText = SelectedAttrText(slot);
                 height = Mathf.Max(height, _attrStyle.CalcHeight(new GUIContent(curText), curWidth));
                 height = Mathf.Max(height, _attrStyle.CalcHeight(new GUIContent(selText), selWidth));
 
@@ -1171,6 +1233,39 @@ namespace WarotaAutoAssign.UI
             }
 
             return Mathf.Ceil(height + 4f);
+        }
+
+        // 通用：按设计宽度测量自动换行后的文本高度（返回设计像素）
+        float MeasureWrappedHeight(string text, float designWidth, GUIStyle style)
+        {
+            if (style == null)
+            {
+                return 34f;
+            }
+
+            // 转成实际像素宽度，CalcHeight 只认物理像素
+            var pixelWidth = R(0f, 0f, Mathf.Max(1f, designWidth - 6f), 0f).width;
+            var height = style.CalcHeight(new GUIContent(text ?? ""), pixelWidth) / Mathf.Max(0.01f, _uiScale);
+
+            // CalcHeight 对无空格中文偶尔偏小，再按字符数兜底
+            var fontSize = Mathf.Max(1, style.fontSize);
+            var charsPerLine = Mathf.Max(1, Mathf.FloorToInt(pixelWidth / (fontSize * 1.05f)));
+            var lines = Mathf.Max(1, Mathf.CeilToInt(PlainLength(text) / (float)charsPerLine));
+            var fallback = lines * fontSize * 1.25f / Mathf.Max(0.01f, _uiScale);
+
+            return Mathf.Max(height, fallback);
+        }
+
+        // 通用：在指定设计矩形内绘制自动换行文本
+        void DrawWrappedCell(float x, float y, float w, float h, string text, GUIStyle style)
+        {
+            GUI.Label(R(x, y, w, h), text ?? "", style ?? _cellWrapStyle);
+        }
+
+        // 所选特性列的显示文本：「当前已是最优」统一留空，其余沿用 AttributeText
+        string SelectedAttrText(JobSlot slot)
+        {
+            return slot != null && slot.RecommendedInPlace ? "" : AttributeText(slot);
         }
 
         // 计算去掉富文本标签后的可见字符数（<color=…> 等标签不占显示宽度）
@@ -1439,6 +1534,269 @@ namespace WarotaAutoAssign.UI
             {
                 GUI.Label(R(cx, cy, cw, 34f), "还没有需要工作帽的在岗村民", _labelStyle);
             }
+        }
+
+        // 切换页签：清空所有下拉与滚动，进入装备页时按需读取
+        void SwitchTab(int tab)
+        {
+            if (_tab == tab)
+            {
+                return;
+            }
+
+            _tab = tab;
+            _openRow = -1;
+            _vHatRow = -1;
+            _vJobRow = -1;
+            _hoverTip = null;
+            _showHatInventory = false;
+            _villagerScroll = Vector2.zero;
+            _wardrobeScroll = Vector2.zero;
+
+            // 装备页首次进入时补一次读取，避免每次切页都反射扫描
+            if (tab == 2 && (_wardrobes == null || _wardrobes.Count == 0) && _board != null)
+            {
+                _wardrobes = WardrobeScanner.Scan(_board.Villagers);
+            }
+
+            // 进入装备页时重算一次服装推荐，保证推荐列与当前库存一致
+            if (tab == 2)
+            {
+                _wardrobePlan = null;
+                _wardrobePendingPlan = null;
+                _wardrobeArmUntil = 0f;
+            }
+        }
+
+        // 村民装备页：展示穿前 5 槽 + 推荐服装 + 属性变化，推荐只算不写
+        void DrawWardrobePage(float cx, float cy, float cw, float py, float ph)
+        {
+            // 推荐计算放在 Layout 事件，避免每帧重复读背包
+            if (Event.current.type == EventType.Layout && _wardrobePlan == null && _board != null
+                && _wardrobes != null && _wardrobes.Count > 0)
+            {
+                _wardrobePlan = WardrobePlanner.Compute(_board, _wardrobes);
+            }
+
+            var summary = "未读取";
+            if (_wardrobePlan != null)
+            {
+                summary = _wardrobePlan.Summary;
+            }
+            else if (_wardrobes != null && _wardrobes.Count > 0)
+            {
+                summary = WardrobeScanner.BuildSummary(_wardrobes, out _, out _, out _);
+            }
+
+            // 摘要也走通用换行，避免长文本横向溢出
+            var summaryHeight = MeasureWrappedHeight(summary, cw, _cellWrapStyle);
+            DrawWrappedCell(cx, cy, cw, summaryHeight, summary, _cellWrapStyle);
+            cy += summaryHeight + 6f;
+
+            // 列：村民 / 上衣 / 裤子 / 鞋 / 护符 / 推荐服装 / 属性变化（饰品无属性，不展示）
+            var titles = new[] { "村民", "上衣", "裤子", "鞋", "护符", "推荐服装", "属性变化" };
+            var widths = new float[titles.Length];
+            var xs = new float[titles.Length];
+
+            widths[0] = 100f;
+            widths[1] = 210f;
+            widths[2] = 190f;
+            widths[3] = 140f;
+            widths[4] = 230f;
+            widths[5] = 300f;
+            widths[6] = Mathf.Max(140f, cx + cw - (100f + 210f + 190f + 140f + 230f + 300f));
+
+            // 累加列起点
+            var cursorX = cx;
+            for (var c = 0; c < widths.Length; c++)
+            {
+                xs[c] = cursorX;
+                cursorX += widths[c];
+            }
+
+            var headerHeight = 28f;
+            for (var c = 0; c < titles.Length; c++)
+            {
+                GUI.Label(R(xs[c], cy, widths[c], headerHeight), titles[c], _labelStyle);
+            }
+
+            cy += headerHeight + 8f;
+
+            // 底部预留提示条高度
+            var listBottom = py + ph - 62f;
+            var listHeight = Mathf.Max(34f, listBottom - cy);
+            var totalRows = _wardrobes == null ? 0 : _wardrobes.Count;
+
+            // 逐行计算换行后的实际高度，行高随内容自适应
+            var rowHeights = new float[totalRows];
+            var totalHeight = 0f;
+            for (var i = 0; i < totalRows; i++)
+            {
+                rowHeights[i] = Mathf.Max(34f, MeasureWardrobeRowHeight(i, widths));
+                totalHeight += rowHeights[i];
+            }
+
+            var maxScroll = Mathf.Max(0f, totalHeight - listHeight);
+            var listRect = R(cx, cy, cw, listHeight);
+
+            // 滚轮只在列表区域内生效
+            if (Event.current.type == EventType.ScrollWheel && listRect.Contains(Event.current.mousePosition))
+            {
+                _wardrobeScroll.y = Mathf.Clamp(_wardrobeScroll.y + Event.current.delta.y * 34f, 0f, maxScroll);
+                Event.current.Use();
+            }
+
+            _wardrobeScroll.y = Mathf.Clamp(_wardrobeScroll.y, 0f, maxScroll);
+
+            // 找到滚动位置对应的首行，并保留其被截掉的偏移
+            var consumed = 0f;
+            var startRow = 0;
+            while (startRow < totalRows && consumed + rowHeights[startRow] <= _wardrobeScroll.y)
+            {
+                consumed += rowHeights[startRow];
+                startRow++;
+            }
+
+            var ry = cy - (_wardrobeScroll.y - consumed);
+            for (var i = startRow; i < totalRows; i++)
+            {
+                var rowHeight = rowHeights[i];
+                if (ry > listBottom)
+                {
+                    break;
+                }
+
+                var wardrobe = _wardrobes[i];
+                var entry = _wardrobePlan != null && _wardrobePlan.Entries.Count == _wardrobes.Count
+                    ? _wardrobePlan.Entries[i]
+                    : null;
+
+                var deltaText = entry == null ? "—" : entry.DeltaText;
+                var hasGain = entry != null && (entry.DeltaAtk > 0 || entry.DeltaMag > 0 || entry.DeltaDef > 0 || entry.DeltaLife > 0);
+
+                var cells = new[]
+                {
+                    wardrobe.Villager.Name,
+                    SlotText(wardrobe.Body),
+                    SlotText(wardrobe.Leg),
+                    SlotText(wardrobe.Shoes),
+                    SlotText(wardrobe.Charm),
+                    entry == null ? "—" : entry.RecommendText,
+                    deltaText
+                };
+
+                // 逐列绘制：全部使用自动换行，属性变化有提升时用琥珀色小字
+                for (var c = 0; c < cells.Length; c++)
+                {
+                    var style = c == 6 && hasGain ? _cellWrapSmallStyle : _cellWrapStyle;
+                    DrawWrappedCell(xs[c], ry, widths[c], rowHeight, cells[c], style);
+                }
+
+                if (R(cx, ry, cw, rowHeight).Contains(Event.current.mousePosition))
+                {
+                    _hoverTip = wardrobe.Villager.Name
+                        + " | 上衣：" + SlotDetail(wardrobe.Body)
+                        + " | 裤子：" + SlotDetail(wardrobe.Leg)
+                        + " | 鞋：" + SlotDetail(wardrobe.Shoes)
+                        + " | 护符：" + SlotDetail(wardrobe.Charm)
+                        + (entry == null ? "" : " | 推荐：" + entry.RecommendText + " | 变化：" + entry.DeltaText
+                            + (string.IsNullOrEmpty(entry.Note) ? "" : " | " + entry.Note));
+                }
+
+                ry += rowHeight;
+            }
+
+            if (totalRows == 0)
+            {
+                GUI.Label(R(cx, cy, cw, 34f), "未读到装备数据，按 F5 重新扫描", _labelStyle);
+            }
+        }
+
+        // 单个服装行的换行高度：取各列中最高的一格
+        float MeasureWardrobeRowHeight(int rowIndex, float[] widths)
+        {
+            var wardrobe = _wardrobes[rowIndex];
+            var entry = _wardrobePlan != null && _wardrobePlan.Entries.Count == _wardrobes.Count
+                ? _wardrobePlan.Entries[rowIndex]
+                : null;
+
+            var texts = new[]
+            {
+                wardrobe.Villager.Name,
+                SlotText(wardrobe.Body),
+                SlotText(wardrobe.Leg),
+                SlotText(wardrobe.Shoes),
+                SlotText(wardrobe.Charm),
+                entry == null ? "—" : entry.RecommendText,
+                entry == null ? "—" : entry.DeltaText
+            };
+
+            var height = 34f;
+            for (var c = 0; c < texts.Length; c++)
+            {
+                // 与绘制使用同一套字号/列宽，保证测量与显示一致
+                var style = c == 6 ? _cellWrapSmallStyle : _cellWrapStyle;
+                height = Mathf.Max(height, MeasureWrappedHeight(texts[c], widths[c], style));
+            }
+
+            return Mathf.Ceil(height + 4f);
+        }
+
+        // 装备槽短文本：名字 + 属性摘要
+        string SlotText(WardrobeSlotInfo slot)
+        {
+            if (slot == null || slot.ItemId <= 0)
+            {
+                return "—";
+            }
+
+            var text = slot.ItemName;
+
+            // 只显示合理的强化等级，避免异常大数被当成编号
+            if (slot.Rank > 0 && slot.Rank < 100)
+            {
+                text += " +" + slot.Rank;
+            }
+
+            var stats = StatsText(slot);
+            if (!string.IsNullOrEmpty(stats))
+            {
+                text += "（" + stats + "）";
+            }
+
+            return text;
+        }
+
+        // 装备槽详细文本：用于悬停提示（不显示物品编号等内部数值）
+        string SlotDetail(WardrobeSlotInfo slot)
+        {
+            if (slot == null || slot.ItemId <= 0)
+            {
+                return "空";
+            }
+
+            var stats = StatsText(slot);
+            return slot.ItemName
+                + (string.IsNullOrEmpty(stats) ? "" : " " + stats)
+                + (slot.IsCombined ? "（连体）" : "")
+                + (string.IsNullOrEmpty(slot.EffectText) ? "" : " 效果：" + slot.EffectText);
+        }
+
+        // 属性摘要
+        string StatsText(WardrobeSlotInfo slot)
+        {
+            var parts = new List<string>();
+            if (slot.Atk != 0) { parts.Add("攻" + SignedStat(slot.Atk)); }
+            if (slot.Mag != 0) { parts.Add("魔" + SignedStat(slot.Mag)); }
+            if (slot.Def != 0) { parts.Add("防" + SignedStat(slot.Def)); }
+            if (slot.Life != 0) { parts.Add("体" + SignedStat(slot.Life)); }
+            return string.Join(" ", parts);
+        }
+
+        // 属性数值：正数补 +，负数保留 -
+        static string SignedStat(int value)
+        {
+            return value > 0 ? "+" + value : value.ToString();
         }
 
         // 村民页表头排序按钮：点一次升序，再点同列切降序
@@ -1798,9 +2156,13 @@ namespace WarotaAutoAssign.UI
         // 当前村民列文本：多人时最多列两个
         string CurrentText(JobSlot slot)
         {
+            // WorkerNum 是存档里的历史累加计数，可能含已离岗的残留，不能当作真实人数显示
+            // 只打一个 ⚠ 标记，缺口明细见日志 [scan] 占用差异
+            var hidden = slot.HiddenOccupants > 0 ? " ⚠" : string.Empty;
+
             if (slot.Current.Count == 0)
             {
-                return "空闲";
+                return "空闲" + hidden;
             }
 
             var parts = new List<string>();
@@ -1815,7 +2177,7 @@ namespace WarotaAutoAssign.UI
                 text += " +" + (slot.Current.Count - 2);
             }
 
-            return text;
+            return text + hidden;
         }
 
         // 选择按钮文案：手动选择优先，其次显示推荐
@@ -1845,7 +2207,10 @@ namespace WarotaAutoAssign.UI
             // 在岗者分数最高：明确写“保持”，不推低分空闲人
             if (slot.RecommendedInPlace)
             {
-                return "当前已是最优（" + slot.RecommendedScore + " 分）";
+                // 0 分在岗属于“没人更合适”，不能写成“最优”
+                return slot.RecommendedScore > 0
+                    ? "当前已是最优（" + slot.RecommendedScore + " 分）"
+                    : "保持不变（0 分，无更优候选）";
             }
 
             if (slot.Recommended != null)
@@ -1978,11 +2343,123 @@ namespace WarotaAutoAssign.UI
         {
             if (_batchPlan != null && Time.realtimeSinceStartup < _batchArmedUntil)
             {
-                var count = _batchPlan.Items.Count(item => item.State == BatchItemState.Ready || item.State == BatchItemState.LockConflict);
+                var count = _batchPlan.Items.Count(item => item.State == BatchItemState.Ready);
                 return "确认执行（" + count + "）3秒内再点";
             }
 
             return "按推荐批量应用";
+        }
+
+        // 一键穿帽子按钮文案：第一次预览，3 秒内第二次才执行
+        string EquipButtonLabel()
+        {
+            if (_equipPendingPlan != null && Time.realtimeSinceStartup < _equipArmUntil)
+            {
+                return "确认穿帽子（" + _equipPendingPlan.Assignments.Count + "）";
+            }
+
+            return "一键穿帽子";
+        }
+
+        // 一键穿装备点击：与批量派工一致的两段式交互
+        void OnEquipButton()
+        {
+            if (_board == null)
+            {
+                return;
+            }
+
+            // 第二段：执行 3 秒内预检保存的同一份计划
+            if (_equipPendingPlan != null && Time.realtimeSinceStartup < _equipArmUntil)
+            {
+                RunAutoEquip();
+                _equipArmUntil = 0f;
+                return;
+            }
+
+            // 第一段：先做一次规划，把“将穿/将摘/缺口”展示出来
+            var plan = EquipmentPlanner.Compute(_board, Plugin.Settings);
+            _status = plan.PreviewText() + (plan.Assignments.Count == 0
+                ? "；无需执行"
+                : "；3 秒内再点一次执行");
+            if (plan.Assignments.Count > 0)
+            {
+                _equipPendingPlan = plan;
+                _equipArmUntil = Time.realtimeSinceStartup + 3f;
+            }
+            else
+            {
+                _equipPendingPlan = null;
+                _equipArmUntil = 0f;
+            }
+        }
+
+        // 一键穿服装按钮文案：第一次预览，3 秒内第二次才执行
+        string WardrobeButtonLabel()
+        {
+            if (_wardrobePendingPlan != null && Time.realtimeSinceStartup < _wardrobeArmUntil)
+            {
+                return "确认穿服装（" + _wardrobePendingPlan.SlotChangeCount + "）";
+            }
+
+            return "一键穿服装";
+        }
+
+        // 一键穿服装点击：与一键穿帽子一致的两段式交互
+        void OnWardrobeButton()
+        {
+            if (_board == null)
+            {
+                return;
+            }
+
+            // 第二段：执行 3 秒内预检保存的同一份计划
+            if (_wardrobePendingPlan != null && Time.realtimeSinceStartup < _wardrobeArmUntil)
+            {
+                RunWardrobeEquip();
+                _wardrobeArmUntil = 0f;
+                return;
+            }
+
+            // 第一段：只算不写，展示推荐与属性变化
+            var plan = WardrobePlanner.Compute(_board, _wardrobes);
+            _wardrobePlan = plan;
+            _status = plan.PreviewText() + (plan.ChangeCount == 0
+                ? "；无需执行"
+                : "；3 秒内再点一次执行");
+
+            if (plan.ChangeCount > 0)
+            {
+                _wardrobePendingPlan = plan;
+                _wardrobeArmUntil = Time.realtimeSinceStartup + 3f;
+            }
+            else
+            {
+                _wardrobePendingPlan = null;
+                _wardrobeArmUntil = 0f;
+            }
+        }
+
+        // 执行服装计划：逐条回读校验，失败由服务层回滚
+        void RunWardrobeEquip()
+        {
+            if (_board == null)
+            {
+                return;
+            }
+
+            // 计划为空时兜底重算，正常路径用二次确认前保存的那一份
+            var plan = _wardrobePendingPlan ?? WardrobePlanner.Compute(_board, _wardrobes);
+            var summary = WardrobeService.Execute(_board, plan, out var ok, out var skip, out var fail);
+            _status = summary;
+
+            // 装备已变，重新扫描并重算推荐
+            _wardrobePlan = null;
+            _wardrobePendingPlan = null;
+            _wardrobeArmUntil = 0f;
+            _wardrobes = WardrobeScanner.Scan(_board.Villagers);
+            _wardrobePlan = WardrobePlanner.Compute(_board, _wardrobes);
+            Plugin.Logger?.LogInfo("[wardrobe] " + summary);
         }
 
         // 批量按钮点击：两段式
@@ -1992,6 +2469,21 @@ namespace WarotaAutoAssign.UI
             {
                 // 第一段：只读预检，不改任何游戏状态
                 _batchPlan = BatchPlanner.Build(_board, Plugin.Settings);
+
+                // 预检明细写日志：后续定位“成功0”时能直接看到各类计数与可执行项
+                Plugin.Logger?.LogInfo("[batch] 预检：" + _batchPlan.Summary);
+                foreach (var item in _batchPlan.Items)
+                {
+                    if (item.State != BatchItemState.Ready)
+                    {
+                        continue;
+                    }
+
+                    Plugin.Logger?.LogInfo("[batch] 可执行：" + item.Slot.Display + " ← "
+                        + (item.Villager == null ? "无" : item.Villager.Name)
+                        + "（当前 " + item.Slot.Current.Count + "/" + item.Slot.Capacity + "）");
+                }
+
                 _batchArmedUntil = Time.realtimeSinceStartup + 3f;
                 _status = "预检：" + _batchPlan.Summary + "；3 秒内再点一次确认执行";
                 return;
@@ -2024,13 +2516,17 @@ namespace WarotaAutoAssign.UI
                 {
                     var slot = item.Slot;
 
-                    // 执行中占用已变：若该岗位已满且非手选，跳过，避免重复派满导致错乱
-                    if (slot.Current.Count >= slot.Capacity && slot.Picked == null)
+                    // 该村民已在目标岗位（多由上一项“来源补位”顺带完成）：不重复写，按成功计
+                    if (item.Villager != null && item.Villager.Instance != null
+                        && string.Equals(VillagerScanner.ReadWorkplaceKey(item.Villager.Instance), slot.Key, StringComparison.OrdinalIgnoreCase))
                     {
-                        skipped++;
-                        reasons.Add(slot.Display + "：执行中已满，跳过");
+                        success++;
+                        Plugin.Logger?.LogInfo("[batch] 跳过重复执行：" + item.Villager.Name + " 已在 " + slot.Display);
                         continue;
                     }
+
+                    // 计划阶段已经校验过“满员时只有更高分才顶替”，
+                    // 这里不能再按满员一刀切跳过，否则所有升级项都会在执行时被丢弃（成功恒为 0）
 
                     // 组合操作：先记录来源岗位与计划时的占位者
                     JobSlot source = null;
@@ -2049,7 +2545,7 @@ namespace WarotaAutoAssign.UI
                         placeholderMap.TryGetValue(source.Key, out placeholder);
                     }
 
-                    var result = AssignService.ApplyToWorkplace(item.Villager, slot, Plugin.Settings);
+                    var result = AssignService.ApplyJobOnly(item.Villager, slot);
 
                     // 游戏偶尔返回 false 但地址已写入：以回读为准，避免“旧岗位还留着人”
                     if (!result.WorkOk && item.Villager.Instance != null)
@@ -2062,6 +2558,12 @@ namespace WarotaAutoAssign.UI
                         }
                     }
 
+                    // 逐条记录执行结果，失败时能直接看到游戏返回与回读情况
+                    Plugin.Logger?.LogInfo("[batch] 执行 " + slot.Display + " ← " + item.Villager.Name
+                        + " | Ok=" + result.Ok
+                        + " | 回读=" + (VillagerScanner.ReadWorkplaceKey(item.Villager.Instance) ?? "无")
+                        + " | " + result.WorkMessage);
+
                     if (result.Ok)
                     {
                         success++;
@@ -2073,8 +2575,8 @@ namespace WarotaAutoAssign.UI
                     }
 
                     // 先同步目标岗位，来源 Current 移除该村民后再补位，避免误清刚派好的地址
-                    var hatKey = item.Hat == null ? null : item.Hat.HatKey;
-                    _board.ApplyLocal(slot, item.Villager, result, hatKey);
+                    // 岗位精简版不换帽，本地同步时 hatKey 传空
+                    _board.ApplyLocal(slot, item.Villager, result, null);
                     _board.BuildRecommendations();
                     _board.RefreshDecisions();
 
@@ -2405,8 +2907,7 @@ namespace WarotaAutoAssign.UI
                 _confirmUntil = 0f;
             }
 
-            var result = AssignService.ApplyToWorkplace(target, slot, Plugin.Settings);
-            var hatKey = slot.Hat == null ? null : slot.Hat.HatKey;
+            var result = AssignService.ApplyJobOnly(target, slot);
             _openRow = -1;
 
             // 跨岗调人：明确写出从哪个岗位撤下
@@ -2427,7 +2928,7 @@ namespace WarotaAutoAssign.UI
                 }
             }
 
-            _board.ApplyLocal(slot, target, result, hatKey);
+            _board.ApplyLocal(slot, target, result, null);
 
             // 局部更新后重算推荐即可，不再整表重扫，避免列表闪动
             _board.BuildRecommendations();
@@ -2458,51 +2959,21 @@ namespace WarotaAutoAssign.UI
                 Toggle();
             }
 
-            // 提示区起点，村民页多了按钮会右移
+            // 提示区起点
             var tipX = cx + 120f;
             var tipWidth = cw - 120f;
 
-            // 村民页 / 装备页都提供“一键穿装备”：先预览计划，再确认执行同一份计划
-            if ((_tab == 1 || _tab == 2) && _board != null)
-            {
-                var armed = _equipArmUntil > Time.realtimeSinceStartup && _equipPendingPlan != null;
-                if (GUI.Button(R(cx + 120f, btnY, 132f, 36f), armed ? "确认穿装备？" : "一键穿装备", _buttonStyle))
-                {
-                    if (armed)
-                    {
-                        RunAutoEquip();
-                        _equipArmUntil = 0f;
-                    }
-                    else
-                    {
-                        // 先做一次规划，把“将穿/将摘/缺口”展示出来
-                        var plan = EquipmentPlanner.Compute(_board, Plugin.Settings);
-                        _status = plan.PreviewText() + (plan.Assignments.Count == 0
-                            ? "；无需执行"
-                            : "；3 秒内再点一次执行");
-                        if (plan.Assignments.Count > 0)
-                        {
-                            _equipPendingPlan = plan;
-                            _equipArmUntil = Time.realtimeSinceStartup + 3f;
-                        }
-                        else
-                        {
-                            _equipPendingPlan = null;
-                            _equipArmUntil = 0f;
-                        }
-                    }
-                }
-
-                tipX = cx + 262f;
-                tipWidth = cw - 262f;
-            }
-
             var tip = _hoverTip;
 
-            // 村民页 / 装备页优先显示装备缺口摘要
-            if (string.IsNullOrEmpty(tip) && (_tab == 1 || _tab == 2) && _equipPlan != null)
+            // 村民帽子页优先显示帽子缺口；村民装备页显示服装推荐摘要
+            if (string.IsNullOrEmpty(tip) && _tab == 1 && _equipPlan != null)
             {
                 tip = _equipPlan.Summary;
+            }
+
+            if (string.IsNullOrEmpty(tip) && _tab == 2 && _wardrobePlan != null)
+            {
+                tip = _wardrobePlan.Summary;
             }
 
             if (string.IsNullOrEmpty(tip) && _board != null && _board.Dirty)

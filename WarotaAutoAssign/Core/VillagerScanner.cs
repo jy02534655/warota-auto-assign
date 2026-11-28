@@ -53,9 +53,6 @@ namespace WarotaAutoAssign.Core
         // 自动计算出的建议
         public AssignRule Suggested;
 
-        // 玩家在下拉里手动选择的规则（非空时优先生效）
-        public AssignRule Override;
-
         // 是否勾选（默认由安全性决定）
         public bool Selected;
 
@@ -63,7 +60,7 @@ namespace WarotaAutoAssign.Core
         public List<string> Warnings = new List<string>();
 
         // 最终生效的规则
-        public AssignRule Effective { get { return Override ?? Suggested; } }
+        public AssignRule Effective { get { return Suggested; } }
 
         // 是否有阻塞性问题
         public bool Blocked { get { return Warnings.Count > 0; } }
@@ -349,6 +346,12 @@ namespace WarotaAutoAssign.Core
 
             var status = ReadStatus(chara);
             return status == null ? -1 : ToInt(GameReflect.Read(status, "workType", "WorkType"), -1);
+        }
+
+        // 对外暴露状态对象，供派工后补写 workType 时定位成员
+        public static object ReadStatusPublic(object chara)
+        {
+            return chara == null ? null : ReadStatus(chara);
         }
 
         // 对外暴露特性集合，供写回后的未知副作用比对

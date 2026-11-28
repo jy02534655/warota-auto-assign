@@ -3,14 +3,14 @@ using System.Collections.Generic;
 
 namespace WarotaAutoAssign.Core
 {
-    // 批量预检的单条结论
+    // 批量预检的单条结论（岗位精简版只判断派工）
     internal enum BatchItemState
     {
-        // 派工 + 换帽都可执行
+        // 可执行
         Ready = 0,
-        // 只派工，换帽因锁定跳过
+        // 锁定跳过（岗位精简版不再使用，保留枚举兼容界面）
         LockConflict = 1,
-        // 帽子库存不足（含本次批量内累加）
+        // 库存不足（岗位精简版不再使用，保留枚举兼容界面）
         InventoryShort = 2,
         // 岗位实例已不存在
         SlotChanged = 3,
@@ -29,15 +29,8 @@ namespace WarotaAutoAssign.Core
     {
         public JobSlot Slot;
         public VillagerSnapshot Villager;
-        public HatDecision Hat;
         public BatchItemState State;
         public string Reason;
-
-        // 该条是否只派工、不换帽
-        public bool HatSkipped
-        {
-            get { return State == BatchItemState.LockConflict; }
-        }
     }
 
     // 整批预检结果
@@ -46,11 +39,8 @@ namespace WarotaAutoAssign.Core
         public List<BatchItem> Items = new List<BatchItem>();
 
         public int ReadyCount;
-        public int LockConflictCount;
-        public int InventoryShortCount;
         public int SlotChangedCount;
         public int VillagerInvalidCount;
-        public int ApiUnverifiedCount;
         public int FullSkippedCount;
         public int CrossSlotSkippedCount;
 
@@ -59,16 +49,10 @@ namespace WarotaAutoAssign.Core
         {
             get
             {
-                var text = "可执行 " + ReadyCount + " / 库存不足 " + InventoryShortCount
-                    + " / 岗位已变化 " + SlotChangedCount + " / 锁定冲突 " + LockConflictCount;
+                var text = "可执行 " + ReadyCount + " / 岗位已变化 " + SlotChangedCount;
                 if (VillagerInvalidCount > 0)
                 {
                     text += " / 村民不可读 " + VillagerInvalidCount;
-                }
-
-                if (ApiUnverifiedCount > 0)
-                {
-                    text += " / API未验证 " + ApiUnverifiedCount;
                 }
 
                 if (FullSkippedCount > 0)
@@ -86,9 +70,28 @@ namespace WarotaAutoAssign.Core
         }
     }
 
-    // 只读预检：不改游戏状态，只判断这一批能不能执行
+    // 只读预检：不改游戏状态，只判断这一批能不能派工
     internal static class BatchPlanner
     {
+        // 找出村民当前所在岗位，用于跨岗调动的来源判断
+        static JobSlot FindSourceSlot(JobBoard board, VillagerSnapshot villager)
+        {
+            if (board == null || villager == null)
+            {
+                return null;
+            }
+
+            foreach (var slot in board.Slots)
+            {
+                if (slot.Current.Contains(villager))
+                {
+                    return slot;
+                }
+            }
+
+            return null;
+        }
+
         public static BatchPlan Build(JobBoard board, RuleConfig config)
         {
             var plan = new BatchPlan();
@@ -107,43 +110,63 @@ namespace WarotaAutoAssign.Core
                 }
             }
 
-            var inventory = VillagerScanner.GetInventory();
-            var remaining = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in inventory.Counts)
-            {
-                remaining[pair.Key] = pair.Value;
-            }
-
             foreach (var slot in board.Slots)
             {
-                // 锁定岗位：批量完全跳过，不进入计划、不参与任何计算
+                // 锁定岗位：批量完全跳过
                 if (slot.Locked)
                 {
                     continue;
                 }
 
-                // 批量不自动顶替：满员岗位只在用户手选时才处理
-                if (slot.Picked == null && slot.Current.Count >= slot.Capacity)
-                {
-                    var full = new BatchItem { Slot = slot, State = BatchItemState.FullSkipped, Reason = "满员，批量不自动顶替" };
-                    plan.Items.Add(full);
-                    plan.FullSkippedCount++;
-                    continue;
-                }
-
-                // 批量不自动挖人：推荐者已在其它岗位时跳过，等用户手选
+                // 跨岗推荐：推荐者已在别的岗位。
+                // 只有来源岗位存在补位者时才允许批量调岗，避免调走后原岗位凭空空缺
+                VillagerSnapshot crossMover = null;
                 if (slot.Picked == null && slot.RecommendedOccupied)
                 {
-                    var cross = new BatchItem { Slot = slot, State = BatchItemState.CrossSlotSkipped, Reason = "推荐来自其它岗位，批量不自动调岗" };
-                    plan.Items.Add(cross);
-                    plan.CrossSlotSkippedCount++;
-                    continue;
+                    var mover = slot.Recommended;
+                    var source = FindSourceSlot(board, mover);
+                    if (source == null || !board.SlotPlaceholders.ContainsKey(source))
+                    {
+                        plan.Items.Add(new BatchItem { Slot = slot, State = BatchItemState.CrossSlotSkipped, Reason = "跨岗推荐无补位，批量不自动调岗" });
+                        plan.CrossSlotSkippedCount++;
+                        continue;
+                    }
+
+                    // 有补位者：按正常可执行项处理，执行阶段会顺带把补位者填回来源岗位
+                    crossMover = mover;
                 }
 
-                var villager = slot.Target;
+                var villager = slot.Picked ?? crossMover ?? slot.Target;
+
+                // 本岗位没有任何动作（例如“当前已是最优”）：不计入计划，避免误报成跳过
                 if (villager == null)
                 {
                     continue;
+                }
+
+                // 满员岗位：只有推荐分严格高于在岗者最高分才允许顶替；
+                // 同分或更低分保持原样，避免批量把同分/带负面的人换上来
+                // 只按真实在岗人数判断：WorkerNum 含历史残留，不能作为满员依据
+                if (slot.Picked == null && slot.Current.Count >= slot.Capacity)
+                {
+                    var currentBest = 0;
+                    var hasCurrent = false;
+                    foreach (var current in slot.Current)
+                    {
+                        var score = board.ScoreOf(current, slot);
+                        if (!hasCurrent || score > currentBest)
+                        {
+                            currentBest = score;
+                            hasCurrent = true;
+                        }
+                    }
+
+                    if (!hasCurrent || board.ScoreOf(villager, slot) <= currentBest)
+                    {
+                        plan.Items.Add(new BatchItem { Slot = slot, State = BatchItemState.FullSkipped, Reason = "满员且无更高分推荐，批量不顶替" });
+                        plan.FullSkippedCount++;
+                        continue;
+                    }
                 }
 
                 var item = new BatchItem { Slot = slot, Villager = villager };
@@ -170,60 +193,8 @@ namespace WarotaAutoAssign.Core
                     continue;
                 }
 
-                item.Hat = AllocationArbiter.Decide(villager, slot, config, inventory);
-
-                // 锁定帽：只派工，不换帽，也不算失败
-                if (item.Hat.Source == HatSource.ManualLock)
-                {
-                    item.State = BatchItemState.LockConflict;
-                    item.Reason = item.Hat.Note;
-                    plan.LockConflictCount++;
-                    continue;
-                }
-
-                if (string.IsNullOrEmpty(item.Hat.HatKey))
-                {
-                    item.State = BatchItemState.LockConflict;
-                    item.Reason = "岗位未绑定帽子";
-                    plan.LockConflictCount++;
-                    continue;
-                }
-
-                if (!item.Hat.Available)
-                {
-                    item.State = BatchItemState.InventoryShort;
-                    item.Reason = "库存不足：" + item.Hat.HatKey;
-                    plan.InventoryShortCount++;
-                    continue;
-                }
-
-                // 批量只允许已验证的写回 API
-                if (AssignService.WorkConfidence < WriteConfidence.Verified || AssignService.HatConfidence < WriteConfidence.Verified)
-                {
-                    item.State = BatchItemState.ApiUnverified;
-                    item.Reason = "写回 API 未验证，请先单行执行一次";
-                    plan.ApiUnverifiedCount++;
-                    continue;
-                }
-
-                // 本次批量内累加占用：已戴着同帽型的不再消耗库存
-                var hatKey = RuleConfig.HatTypeOf(item.Hat.HatKey) ?? item.Hat.HatKey;
-                var hatState = VillagerScanner.ReadHatState(villager.Instance);
-                var alreadyWearing = hatState.HasHat && string.Equals(hatState.TypeName, hatKey, StringComparison.OrdinalIgnoreCase);
-                if (!alreadyWearing)
-                {
-                    remaining.TryGetValue(hatKey, out var left);
-                    if (left <= 0)
-                    {
-                        item.State = BatchItemState.InventoryShort;
-                        item.Reason = "本次批量内库存已被占满：" + hatKey;
-                        plan.InventoryShortCount++;
-                        continue;
-                    }
-
-                    remaining[hatKey] = left - 1;
-                }
-
+                // 不再要求“先单行验证过 API”：单条派工本身有地址+WorkerNum 回读校验，
+                // 批量直接尝试写，失败的条目会带真实原因进入跳过清单
                 item.State = BatchItemState.Ready;
                 item.Reason = "可执行";
                 plan.ReadyCount++;

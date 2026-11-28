@@ -14,13 +14,10 @@ namespace WarotaAutoAssign.UI
         // 自动分配面板是否可见
         public static bool AutoPanelVisible;
 
-        // 容器面板是否可见
-        public static bool ContainerPanelVisible;
-
         // 是否有任意面板打开
         public static bool AnyPanelOpen
         {
-            get { return AutoPanelVisible || ContainerPanelVisible; }
+            get { return AutoPanelVisible; }
         }
 
         // 关闭面板的那一帧要吞掉 ESC，避免同一帧触发游戏退出界面
