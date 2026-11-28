@@ -39,11 +39,8 @@ namespace WarotaAutoAssign.Core
         public List<BatchItem> Items = new List<BatchItem>();
 
         public int ReadyCount;
-        public int LockConflictCount;
-        public int InventoryShortCount;
         public int SlotChangedCount;
         public int VillagerInvalidCount;
-        public int ApiUnverifiedCount;
         public int FullSkippedCount;
         public int CrossSlotSkippedCount;
 
@@ -56,11 +53,6 @@ namespace WarotaAutoAssign.Core
                 if (VillagerInvalidCount > 0)
                 {
                     text += " / 村民不可读 " + VillagerInvalidCount;
-                }
-
-                if (ApiUnverifiedCount > 0)
-                {
-                    text += " / API未验证 " + ApiUnverifiedCount;
                 }
 
                 if (FullSkippedCount > 0)

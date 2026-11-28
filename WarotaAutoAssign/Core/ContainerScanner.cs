@@ -63,8 +63,8 @@ namespace WarotaAutoAssign.Core
         // 物品 id -> 显示名 缓存
         static readonly Dictionary<int, string> ItemNameCache = new Dictionary<int, string>();
 
-        // 场景 id -> 显示名 缓存
-        static readonly Dictionary<int, string> FieldNameCache = new Dictionary<int, string>();
+        // 场景 id + 语言 -> 显示名 缓存
+        static readonly Dictionary<string, string> FieldNameCache = new Dictionary<string, string>();
 
         // 缓存的 GameManager 类型
         static Type _gameManagerType;
@@ -330,7 +330,7 @@ namespace WarotaAutoAssign.Core
             return name;
         }
 
-        // 通过 FieldParam 取场景显示名
+        // 通过 FieldParam 取场景显示名（按游戏当前语言取对应项）
         internal static string ResolveFieldName(int fieldId)
         {
             if (fieldId < 0)
@@ -338,7 +338,9 @@ namespace WarotaAutoAssign.Core
                 return null;
             }
 
-            if (FieldNameCache.TryGetValue(fieldId, out var cached))
+            var language = ReadCurrentLanguage();
+            var cacheKey = fieldId + ":" + language;
+            if (FieldNameCache.TryGetValue(cacheKey, out var cached))
             {
                 return cached;
             }
@@ -364,7 +366,14 @@ namespace WarotaAutoAssign.Core
                             continue;
                         }
 
-                        name = FirstString(GameReflect.Read(data, "NameArray", "nameArray"));
+                        // NameArray 按语言索引，取当前界面语言；越界时退回第一个非空值
+                        var nameArray = GameReflect.Read(data, "NameArray", "nameArray");
+                        name = StringAt(nameArray, language);
+                        if (string.IsNullOrEmpty(name))
+                        {
+                            name = FirstString(nameArray);
+                        }
+
                         break;
                     }
                 }
@@ -373,11 +382,55 @@ namespace WarotaAutoAssign.Core
             // 参数表还没加载时不要缓存兜底名
             if (string.IsNullOrEmpty(name))
             {
-                return "场景#" + fieldId;
+                return "#" + fieldId;
             }
 
-            FieldNameCache[fieldId] = name;
+            FieldNameCache[cacheKey] = name;
             return name;
+        }
+
+        // 读游戏当前界面语言（ConfigData.language）
+        internal static int ReadCurrentLanguage()
+        {
+            var config = ReadGameManagerStatic("ConfigData", "configData");
+            return config == null ? -1 : ToInt(GameReflect.Read(config, "language", "Language"), -1);
+        }
+
+        // 从字符串数组按索引取值，越界或失败返回 null
+        static string StringAt(object array, int index)
+        {
+            if (array == null || index < 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                var prop = array.GetType().GetProperty("Item");
+                if (prop != null)
+                {
+                    return prop.GetValue(array, new object[] { index }) as string;
+                }
+            }
+            catch
+            {
+                // 继续尝试 IList
+            }
+
+            try
+            {
+                var list = array as System.Collections.IList;
+                if (list != null && index < list.Count)
+                {
+                    return list[index] as string;
+                }
+            }
+            catch
+            {
+                // 取不到按 null 处理
+            }
+
+            return null;
         }
 
         // 取字符串数组里的第一个非空值

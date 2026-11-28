@@ -44,8 +44,17 @@ namespace WarotaAutoAssign.Core
         // 箱子物品数组（仅储物箱）
         public object ItemsArray;
 
+        // 箱子在 storageBoxDataArray 里的下标（远程开箱 API 需要）
+        public int BoxIndex;
+
+        // 箱子网格坐标原始 Vector3Int（远程开箱 API 需要）
+        public object PosRaw;
+
         // 场景 id
         public int FieldId;
+
+        // 箱子所属世界 id（来自 StorageBoxLink.WorldId，用于判断是否主角自己的箱子）
+        public int WorldId;
 
         // 是否可读
         public bool Readable = true;
@@ -198,7 +207,8 @@ namespace WarotaAutoAssign.Core
                 }
 
                 var fieldId = ToInt(GameReflect.Read(box, "FieldId", "fieldId"), -1);
-                var pos = FormatGrid(GameReflect.Read(box, "Pos", "pos"));
+                var posRaw = GameReflect.Read(box, "Pos", "pos");
+                var pos = FormatGrid(posRaw);
                 var fieldName = ContainerScanner.ResolveFieldName(fieldId);
                 var itemsRaw = GameReflect.Read(box, "StorageBoxItemDataArray", "storageBoxItemDataArray");
 
@@ -206,13 +216,17 @@ namespace WarotaAutoAssign.Core
                 {
                     Key = "box:" + slotIndex + ":" + fieldId + ":" + pos,
                     Kind = ContainerKind.StorageBox,
-                    DisplayName = (string.IsNullOrEmpty(fieldName) ? "储物箱" : fieldName + "储物箱") + "(" + pos + ")",
+                    // 箱名 = 游戏当前语言下的场景名 + 坐标，避免硬编码中文
+                    DisplayName = (string.IsNullOrEmpty(fieldName) ? "#" + fieldId : fieldName) + " " + pos,
                     SceneName = fieldName,
                     Position = "(" + pos + ")",
                     GameData = gameData,
                     BoxObj = box,
                     ItemsArray = itemsRaw,
-                    FieldId = fieldId
+                    FieldId = fieldId,
+                    WorldId = ToInt(GameReflect.Read(box, "WorldId", "worldId"), -1),
+                    BoxIndex = slotIndex,
+                    PosRaw = posRaw
                 };
 
                 if (itemsRaw == null)

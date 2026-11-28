@@ -44,6 +44,7 @@ namespace WarotaAutoAssign
 
             // 注册我们自己的 MonoBehaviour 类型到 il2cpp 域
             ClassInjector.RegisterTypeInIl2Cpp<AutoAssignPanel>();
+            ClassInjector.RegisterTypeInIl2Cpp<RemoteBoxPanel>();
 
             // 安装光标守卫补丁：面板打开时不让游戏把鼠标藏起来
             CursorGuard.Init();
@@ -54,10 +55,13 @@ namespace WarotaAutoAssign
             go.hideFlags = HideFlags.HideAndDontSave;
             // 跨场景常驻
             UnityEngine.Object.DontDestroyOnLoad(go);
-            // 挂载自动分配面板（岗位精简版只有岗位推荐页）
+            // 挂载自动分配面板（岗位推荐 / 村民帽子 / 村民装备）
             go.AddComponent<AutoAssignPanel>();
+            // 挂载远程开箱：F9 直接呼出游戏原生箱子界面，并在顶部浮动切换条
+            go.AddComponent<RemoteBoxPanel>();
 
-            Log.LogInfo("[WarotaAutoAssign] 加载完成，按 " + Settings.Hotkey + " 打开岗位自动推荐面板");
+            Log.LogInfo("[WarotaAutoAssign] 加载完成，按 " + Settings.Hotkey + " 打开岗位自动推荐面板，按 "
+                + Settings.ContainerHotkey + " 远程打开随机储物箱");
         }
 
         // 检查面板热键配置：无法解析时返回提示文本

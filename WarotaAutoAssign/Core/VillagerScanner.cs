@@ -53,9 +53,6 @@ namespace WarotaAutoAssign.Core
         // 自动计算出的建议
         public AssignRule Suggested;
 
-        // 玩家在下拉里手动选择的规则（非空时优先生效）
-        public AssignRule Override;
-
         // 是否勾选（默认由安全性决定）
         public bool Selected;
 
@@ -63,7 +60,7 @@ namespace WarotaAutoAssign.Core
         public List<string> Warnings = new List<string>();
 
         // 最终生效的规则
-        public AssignRule Effective { get { return Override ?? Suggested; } }
+        public AssignRule Effective { get { return Suggested; } }
 
         // 是否有阻塞性问题
         public bool Blocked { get { return Warnings.Count > 0; } }

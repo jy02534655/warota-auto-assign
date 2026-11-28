@@ -44,6 +44,18 @@ namespace WarotaAutoAssign.Core
         // 条件效果需要的帽型
         public int RequestHat;
 
+        // 附加效果类型（EquipAddEffTypes）
+        public int EffType;
+
+        // 附加效果数值
+        public int EffParam;
+
+        // 附加效果第二数值
+        public int EffParam2;
+
+        // 护符效果类型（ProtectionSkillParamData.Types）
+        public int TypeParam;
+
         // 附加效果文本（游戏自带拼装结果）
         public string EffectText;
 
@@ -251,7 +263,8 @@ namespace WarotaAutoAssign.Core
                 return;
             }
 
-            info.ItemName = InvokeString(param, "GetName", info.ItemId);
+            // ItemParamData.GetName 的参数是强化等级，传 0 取不带“+等级”后缀的纯名称
+            info.ItemName = InvokeString(param, "GetName", 0);
             if (string.IsNullOrEmpty(info.ItemName))
             {
                 info.ItemName = "物品" + info.ItemId;
@@ -269,11 +282,17 @@ namespace WarotaAutoAssign.Core
             var typeParam = 0;
             for (var i = 1; i <= 4; i++)
             {
-                typeParam += Math.Abs(ToInt(GameReflect.Read(param, "TypeParam" + i, "typeParam" + i)));
+                typeParam += Math.Abs(ToInt(GameReflect.Read(param, "TypeParam" + (i == 1 ? "" : i.ToString()), "typeParam" + (i == 1 ? "" : i.ToString()))));
             }
 
             var effType = ToInt(GameReflect.Read(param, "EquipAddEffType", "equipAddEffType"));
             var effParam = ToInt(GameReflect.Read(param, "EquipAddEffParam", "equipAddEffParam"));
+
+            // 记录效果字段，供推荐评分使用
+            info.TypeParam = typeParam;
+            info.EffType = effType;
+            info.EffParam = effParam;
+            info.EffParam2 = ToInt(GameReflect.Read(param, "EquipAddEffParam2", "equipAddEffParam2"));
 
             // 有属性 = 基础属性/成长/效果/护符 TypeParam 任一非 0
             info.HasStats = info.Atk != 0 || info.Mag != 0 || info.Def != 0 || info.Life != 0
@@ -297,18 +316,45 @@ namespace WarotaAutoAssign.Core
                 return 0;
             }
 
+            // 连体类型是静态资源，缓存后避免每次刷新重复反射
+            int cachedValue;
+            if (CombinationCache.TryGetValue(modelId, out cachedValue))
+            {
+                return cachedValue;
+            }
+
+            var combination = 0;
+            var readOk = false;
             try
             {
-                var type = GameReflect.FindType("Game.PartsModelParam");
-                var get = type == null ? null : type.GetMethod("Get", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(int) }, null);
-                var data = get == null ? null : get.Invoke(null, new object[] { modelId });
-                return data == null ? 0 : ToInt(GameReflect.Read(data, "CombinationType", "combinationType"));
+                // PartsModelParam.Get 是实例方法，入口在 GameManager 的静态属性
+                var manager = GameReflect.FindType("Game.GameManager");
+                var paramTable = manager == null ? null : GameReflect.ReadStatic(manager, "PartsModelParam", "partsModelParam");
+                var get = paramTable == null ? null : paramTable.GetType().GetMethod("Get", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+                var data = get == null ? null : get.Invoke(paramTable, new object[] { modelId });
+                if (data != null)
+                {
+                    combination = ToInt(GameReflect.Read(data, "CombinationType", "combinationType"));
+                    readOk = true;
+                }
             }
             catch
             {
-                return 0;
+                // 读不到按普通单件处理，由槽位占用校验兜底
+                readOk = false;
             }
+
+            // 只有真正读到参数表才缓存，避免把失败结果永久写死
+            if (readOk)
+            {
+                CombinationCache[modelId] = combination;
+            }
+
+            return combination;
         }
+
+        // 连体类型缓存：partsModelId → CombinationType
+        static readonly Dictionary<int, int> CombinationCache = new Dictionary<int, int>();
 
         // 调用带 PartsSlotTypes 参数的实例方法
         static int CallSlotMethod(object status, string methodName, int slot)
@@ -446,6 +492,83 @@ namespace WarotaAutoAssign.Core
         public static void InvalidateCache()
         {
             ItemParamCache.Clear();
+            CombinationCache.Clear();
+        }
+
+        // 按 itemId 读物品参数对象，供换装服务调用 ClothesEquip 时传参
+        public static object ReadItemParam(int itemId)
+        {
+            return ReadItemParamElement(itemId);
+        }
+
+        // 按 itemId 读完整物品信息（名称/属性/效果/连体），供推荐评分使用
+        public static WardrobeSlotInfo ReadItemInfo(int itemId)
+        {
+            var info = new WardrobeSlotInfo { ItemId = itemId, SlotName = "物品" };
+            if (itemId <= 0)
+            {
+                return info;
+            }
+
+            FillItemInfo(info);
+            return info;
+        }
+
+        // 读某个槽当前物品 id（供执行后回读校验）
+        public static int ReadSlotItemId(object status, int slot)
+        {
+            return CallSlotMethod(status, "GetPartsItemId", slot);
+        }
+
+        // 读某个槽当前强化等级
+        public static int ReadSlotRank(object status, int slot)
+        {
+            return CallSlotMethod(status, "GetPartsItemRank", slot);
+        }
+
+        // 读 27 槽模型 id 原始数组（回滚时用于还原）
+        public static int[] ReadModelIds(object status)
+        {
+            return ReadPartsModelIds(status);
+        }
+
+        // 读某件物品的连体类型（All=0 / None=1 / Setup=2）
+        public static int ReadCombinationOf(int itemId)
+        {
+            return ReadCombination(itemId);
+        }
+
+        // 底层写槽：SetPartsModelId(PartsSlotTypes, modelId, rank)，返回是否调用成功
+        public static bool SetPartsModel(object status, int slot, int modelId, int rank)
+        {
+            if (status == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                foreach (var method in status.GetType().GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                {
+                    if (method.Name != "SetPartsModelId" || method.GetParameters().Length != 3)
+                    {
+                        continue;
+                    }
+
+                    var parameters = method.GetParameters();
+                    var slotArg = parameters[0].ParameterType.IsEnum
+                        ? Enum.ToObject(parameters[0].ParameterType, slot)
+                        : (object)slot;
+                    method.Invoke(status, new[] { slotArg, (object)modelId, (object)rank });
+                    return true;
+                }
+            }
+            catch
+            {
+                // 写入失败由调用方回读判定
+            }
+
+            return false;
         }
 
         // 调用返回字符串的无参/单参方法
