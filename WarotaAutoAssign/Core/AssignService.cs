@@ -276,12 +276,15 @@ namespace WarotaAutoAssign.Core
             result.Confidence = WorkConfidence;
             result.Message = "成功" + (cleared.Count > 0 ? "（顶替 " + string.Join("、", cleared) + "）" : "");
 
+            // 派工成功但 workType 仍为 0：游戏不认为该村民在岗，按规则补写工作类型
+            var workTypeFix = EnsureWorkType(slot, snap);
+
             // 记录地址与 WorkerNum 的前后值，供延迟复核对照
             var workTypeAfter = VillagerScanner.ReadWorkType(snap.Instance);
             Plugin.Logger?.LogInfo("[apply] 派工回读通过 " + snap.Name + " → " + slot.Display
                 + " | 目标 key=" + slot.Key + " | WorkerNum " + workerNumBefore + "→" + workerNumAfter
                 + " | workType " + workTypeBefore + "→" + workTypeAfter
-                + (workTypeAfter == 0 ? "（workType=0，等待延迟复核）" : ""));
+                + (workTypeFix == null ? string.Empty : "（" + workTypeFix + "）"));
 
             // 透传被腾位清掉的旧占用者，供 ApplyLocal 同步本地快照
             result.Displaced = displaced;
@@ -290,6 +293,135 @@ namespace WarotaAutoAssign.Core
             UndoService.PushJob(snap, slot, beforeKey, slot.Key);
 
             return result;
+        }
+
+        // 补写工作类型：只在派工成功且 workType 仍为 None(0) 时，按规则里的 Work 枚举写入
+        // 返回 null 表示无需补写，否则返回给日志使用的结果说明
+        static string EnsureWorkType(JobSlot slot, VillagerSnapshot snap)
+        {
+            if (snap == null || snap.Instance == null)
+            {
+                return null;
+            }
+
+            // 已有工作类型（游戏自己算过）就不动
+            if (VillagerScanner.ReadWorkType(snap.Instance) > 0)
+            {
+                return null;
+            }
+
+            var workName = slot == null || slot.Rule == null ? null : slot.Rule.Work;
+            if (string.IsNullOrEmpty(workName))
+            {
+                Plugin.Logger?.LogWarning("[apply] workType=0，但岗位无规则工作类型，未补写：" + (snap.Name ?? "?"));
+                return null;
+            }
+
+            // workType 在 CharaVillager 本体上，先定位成员及其真实枚举类型
+            object owner;
+            Type enumType;
+            if (!TryFindWorkTypeMember(snap.Instance, out owner, out enumType) || enumType == null)
+            {
+                Plugin.Logger?.LogWarning("[apply] 找不到 workType 成员，未补写：" + (snap.Name ?? "?"));
+                return "未找到 workType 成员";
+            }
+
+            object value;
+            if (!TryParseWorkEnum(enumType, workName, out value))
+            {
+                Plugin.Logger?.LogWarning("[apply] 工作类型枚举里没有 " + workName + "，未补写：" + (snap.Name ?? "?"));
+                return "枚举缺少 " + workName;
+            }
+
+            var ok = GameReflect.Write(owner, value, "workType", "WorkType");
+            var after = VillagerScanner.ReadWorkType(snap.Instance);
+            Plugin.Logger?.LogInfo("[apply] 补写 workType " + (snap.Name ?? "?")
+                + " | 规则=" + workName + " | 写入=" + ok + " | 回读=" + after);
+            return ok ? "补写 workType→" + after : "补写 workType 失败";
+        }
+
+        // 在实例与 Status 上找 workType 成员，返回持有对象与成员类型
+        static bool TryFindWorkTypeMember(object chara, out object owner, out Type memberType)
+        {
+            owner = null;
+            memberType = null;
+
+            for (var type = chara.GetType(); type != null; type = type.BaseType)
+            {
+                var field = type.GetField("workType", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (field != null)
+                {
+                    owner = chara;
+                    memberType = field.FieldType;
+                    return true;
+                }
+
+                var property = type.GetProperty("workType", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (property != null && property.CanWrite)
+                {
+                    owner = chara;
+                    memberType = property.PropertyType;
+                    return true;
+                }
+            }
+
+            // 兜底：workType 也可能挂在 Status 上
+            var status = VillagerScanner.ReadStatusPublic(chara);
+            if (status == null)
+            {
+                return false;
+            }
+
+            foreach (var name in new[] { "workType", "WorkType" })
+            {
+                var field = status.GetType().GetField(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (field != null)
+                {
+                    owner = status;
+                    memberType = field.FieldType;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // 按名字解析工作类型枚举，兼容去掉 WorkType 前缀与包含匹配
+        static bool TryParseWorkEnum(Type enumType, string name, out object value)
+        {
+            value = null;
+
+            if (enumType == null || !enumType.IsEnum || string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            var names = Enum.GetNames(enumType);
+            var shortName = name.StartsWith("WorkType", StringComparison.OrdinalIgnoreCase)
+                ? name.Substring("WorkType".Length)
+                : name;
+
+            foreach (var candidate in names)
+            {
+                if (string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(candidate, shortName, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = Enum.Parse(enumType, candidate);
+                    return true;
+                }
+            }
+
+            foreach (var candidate in names)
+            {
+                if (candidate.IndexOf(shortName, StringComparison.OrdinalIgnoreCase) >= 0
+                    || shortName.IndexOf(candidate, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    value = Enum.Parse(enumType, candidate);
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         // 派工一次并回读：objectData 为目标岗位对象，targetKey 为期望的岗位键

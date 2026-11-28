@@ -56,6 +56,10 @@ namespace WarotaAutoAssign.Core
         // 当前真实占用该岗位的村民
         public List<VillagerSnapshot> Current = new List<VillagerSnapshot>();
 
+        // 游戏登记但本地扫描不到的在岗人数（WorkerNum - 本地占用）
+        // 用于容量判断与界面提示，避免把“隐藏占用”当成空位继续派人
+        public int HiddenOccupants;
+
         // 被合并进本条的其他部件 key（楼层:地址），占用匹配时一并计入
         public List<string> MergedKeys = new List<string>();
 
@@ -222,6 +226,25 @@ namespace WarotaAutoAssign.Core
 
             board.AttachCurrent();
 
+            // 本地占用少于游戏侧 WorkerNum：记录缺口，并列出全部角色里挂在该岗位的人，便于定位漏读原因
+            foreach (var slot in board.Slots)
+            {
+                if (slot.GameWorkerNum > slot.Current.Count)
+                {
+                    slot.HiddenOccupants = slot.GameWorkerNum - slot.Current.Count;
+                    Plugin.Logger?.LogWarning("[scan] 占用差异：" + slot.Display + " | key=" + slot.Key
+                        + " | 游戏侧 WorkerNum=" + slot.GameWorkerNum
+                        + " | 本地占用=" + slot.Current.Count
+                        + " | 缺口=" + slot.HiddenOccupants);
+                    // 把 CharaList 里挂在该岗位上的角色全部列出来（含非村民），用于核对漏读原因
+                    VillagerScanner.LogCharaOccupants(slot.Key);
+                    foreach (var mergedKey in slot.MergedKeys)
+                    {
+                        VillagerScanner.LogCharaOccupants(mergedKey);
+                    }
+                }
+            }
+
             // 游戏侧 WorkerNum 大于本地占用时，查全部角色列表；都找不到则标记为“游戏内部占用”
             foreach (var slot in board.Slots)
             {
@@ -376,9 +399,12 @@ namespace WarotaAutoAssign.Core
 
             Dirty = true;
             RefreshDecisions();
+
+            // 占用已变，推荐必须重算：否则该行会继续推荐“刚调过去的人”，
+            // 界面上出现“当前村民”和“推荐”同一个人，下一轮批量还会重复执行
+            BuildRecommendations();
         }
 
-        // 换岗成功后的局部占用同步：只迁移该村民与目标岗位，然后重算推荐
         // displaced 为游戏侧腾位清掉的旧占用者（可选），传入时同步清零其地址
         public void ApplyLocalMove(VillagerSnapshot villager, JobSlot slot, List<VillagerSnapshot> displaced = null)
         {
@@ -946,11 +972,13 @@ namespace WarotaAutoAssign.Core
                 }
 
                 var bestCurrent = BestCurrent(slot, out var currentScore);
-                if (bestCurrent == null || currentScore <= 0)
+                if (bestCurrent == null)
                 {
                     continue;
                 }
 
+                // 在岗者 0 分且全场也没有更优候选：仍然算“保持现状”，
+                // 否则界面会停在“选择村民”这种半空状态，看起来像推荐丢了
                 slot.Recommended = null;
                 slot.RecommendedScore = currentScore;
                 slot.RecommendedOccupied = false;
@@ -971,6 +999,23 @@ namespace WarotaAutoAssign.Core
 
                 BestCurrent(slot, out var currentScore);
                 slot.RecommendedDelta = slot.RecommendedScore - currentScore;
+            }
+
+            // 兜底纠偏：推荐人已经在该岗位在岗，就改成“当前已是最优”，不再显示重复推荐
+            foreach (var slot in Slots)
+            {
+                if (slot.Recommended == null || !slot.Current.Contains(slot.Recommended))
+                {
+                    continue;
+                }
+
+                BestCurrent(slot, out var inPlaceScore);
+                slot.Recommended = null;
+                slot.RecommendedScore = Math.Max(slot.RecommendedScore, inPlaceScore);
+                slot.RecommendedOccupied = false;
+                slot.RecommendedCurrentDisplay = null;
+                slot.RecommendedInPlace = true;
+                slot.RecommendedDelta = 0;
             }
         }
 
@@ -1046,8 +1091,9 @@ namespace WarotaAutoAssign.Core
                 }
                 else if (slot.Capacity > 1)
                 {
-                    // 增员不套 10 分差，但不能低于该聚落现有最高分
-                    if (pair.Score < currentMax)
+                    // 增员必须严格高于该聚落现有最高分：
+                    // 同分（含推荐人带负面词条的情况）一律不推荐，保持原岗位不动
+                    if (pair.Score <= currentMax)
                     {
                         continue;
                     }

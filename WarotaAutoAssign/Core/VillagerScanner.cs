@@ -351,6 +351,12 @@ namespace WarotaAutoAssign.Core
             return status == null ? -1 : ToInt(GameReflect.Read(status, "workType", "WorkType"), -1);
         }
 
+        // 对外暴露状态对象，供派工后补写 workType 时定位成员
+        public static object ReadStatusPublic(object chara)
+        {
+            return chara == null ? null : ReadStatus(chara);
+        }
+
         // 对外暴露特性集合，供写回后的未知副作用比对
         public static HashSet<string> ReadAttributeSet(object villager)
         {
